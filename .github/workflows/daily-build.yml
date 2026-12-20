@@ -10,8 +10,11 @@
 # 「00:00:00 ちょうど」ではない。サイトの状態を見張るワークフローは、これが
 # 終わったころに動くよう 01:00 JST にしてある。
 #
-# schedule は「60日間リポジトリに活動が無いと自動で止まる」仕様がある。止まると
-# ビルドが36時間以上古くなるので、site-health.yml が issue を立てて気づける。
+# schedule は「60日間リポジトリに活動が無いと自動で止まる」仕様がある。2026-09-16 の
+# push を最後に活動が途絶え、2026-11-16 にこれと site-health.yml が両方止まった。
+# site-health.yml も schedule で動くので一緒に止まり、36時間チェックでは気づけない。
+# そこで毎回の実行で、両方のワークフローに有効化の API を呼んで60日の数え直しをさせる
+# （keepalive-workflow v2 と同じやり方。空コミットで履歴を汚さずに済む）。
 #
 # Ref: https://github.com/noracast/podcastfreaks.com/issues/237
 
@@ -23,8 +26,10 @@ on:
     - cron: '5 15 * * *'
   workflow_dispatch:
 
-# Netlify を叩くだけで、リポジトリには触らない
-permissions: {}
+# Netlify を叩くのと、ワークフローの有効化（60日で止まらないように）だけ。
+# リポジトリの中身には触らない
+permissions:
+  actions: write
 
 jobs:
   build:
@@ -42,3 +47,15 @@ jobs:
           fi
           curl -fsS -X POST -d '{}' "$HOOK"
           echo "ビルドを起動しました: https://app.netlify.com/projects/podcast-freaks/deploys"
+
+      # ビルドの起動を先に済ませ、こちらが失敗してもビルドは止めない。
+      # Build hook が失敗した日でも数え直しはしたいので always() にする
+      - name: 60日で止まらないように、ワークフローを有効化し直す
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for wf in daily-build.yml site-health.yml; do
+            gh api -X PUT "repos/${{ github.repository }}/actions/workflows/$wf/enable"
+            echo "有効化しました: $wf"
+          done
